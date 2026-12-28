@@ -64,10 +64,7 @@ export default function Home() {
   const [notifPermission, setNotifPermission] = useState<string>('default');
 
   // Calendar view state (defaults to current month)
-  const [viewDate, setViewDate] = useState(() => {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), 1);
-  });
+  const [viewDate, setViewDate] = useState<Date | null>(null);
 
   useEffect(() => {
     const saved = localStorage.getItem('cycle_companion_prefs');
@@ -84,6 +81,8 @@ export default function Home() {
       }
     }
     setLoaded(true);
+    const now = new Date();
+    setViewDate(new Date(now.getFullYear(), now.getMonth(), 1));
 
     if ('Notification' in window) {
       setNotifPermission(Notification.permission);
@@ -185,7 +184,7 @@ export default function Home() {
     }
   };
 
-  if (!loaded) {
+  if (!loaded || !viewDate) {
     return (
       <main className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center">
         <p className="text-zinc-400 text-sm">Loading...</p>
