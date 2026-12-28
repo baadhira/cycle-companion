@@ -62,7 +62,6 @@ function formatReadable(dateStr: string): string {
 export default function Home() {
   const [prefs, setPrefs] = useState<Preferences>(DEFAULT_PREFS);
   const [loaded, setLoaded] = useState(false);
-  const [swStatus, setSwStatus] = useState<string>("Checking...");
   const [notifPermission, setNotifPermission] = useState<string>("default");
 
   // Calendar view state (defaults to current month)
@@ -474,7 +473,6 @@ export default function Home() {
             <h2 className="text-sm font-medium text-zinc-200">
               Reminders & Toggles
             </h2>
-            <span className="text-[11px] text-zinc-500">SW: {swStatus}</span>
           </div>
 
           <div className="space-y-3 text-sm">
@@ -523,16 +521,6 @@ export default function Home() {
                 ? "Disable Notifications"
                 : "Enable Notifications"}
             </button>
-
-            {notifPermission === "granted" && prefs.notificationsEnabled && (
-              <button
-                type="button"
-                onClick={sendTestNotification}
-                className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-medium transition cursor-pointer"
-              >
-                Send Test
-              </button>
-            )}
           </div>
         </section>
       </div>
