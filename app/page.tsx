@@ -18,8 +18,8 @@ interface Preferences {
   phaseAlert: boolean;
   periodAlert: boolean;
   quoteTime: string;
-  history: CycleLog[];
   notificationsEnabled: boolean;
+  history: CycleLog[];
 }
 
 const DEFAULT_PREFS: Preferences = {
@@ -31,8 +31,8 @@ const DEFAULT_PREFS: Preferences = {
   phaseAlert: true,
   periodAlert: true,
   quoteTime: "09:00",
-  history: [],
   notificationsEnabled: true,
+  history: [],
 };
 
 const WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
@@ -50,6 +50,14 @@ function addDays(dateStr: string, days: number): string {
   return formatDateKey(dt);
 }
 
+function formatShort(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+  });
+}
+
 function formatReadable(dateStr: string): string {
   const [y, m, d] = dateStr.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString("en-IN", {
@@ -59,12 +67,28 @@ function formatReadable(dateStr: string): string {
   });
 }
 
+function upsertHistory(
+  history: CycleLog[],
+  start: string,
+  end?: string,
+): CycleLog[] {
+  if (!start) return history;
+  const idx = history.findIndex((entry) => entry.start === start);
+  const next = [...history];
+  const entry: CycleLog = { start, end: end || undefined };
+  if (idx >= 0) {
+    next[idx] = entry;
+  } else {
+    next.push(entry);
+  }
+  next.sort((a, b) => (a.start < b.start ? 1 : -1));
+  return next;
+}
+
 export default function Home() {
   const [prefs, setPrefs] = useState<Preferences>(DEFAULT_PREFS);
   const [loaded, setLoaded] = useState(false);
   const [notifPermission, setNotifPermission] = useState<string>("default");
-
-  // Calendar view state (defaults to current month)
   const [viewDate, setViewDate] = useState<Date | null>(null);
 
   useEffect(() => {
@@ -72,16 +96,20 @@ export default function Home() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
+        const start = parsed.lastPeriodDate || DEFAULT_PREFS.lastPeriodDate;
+        const end = parsed.lastPeriodEnd || "";
+        const baseHistory = Array.isArray(parsed.history) ? parsed.history : [];
         setPrefs({
           ...DEFAULT_PREFS,
           ...parsed,
-          history: Array.isArray(parsed.history) ? parsed.history : [],
+          history: upsertHistory(baseHistory, start, end),
         });
       } catch {
         // Ignore invalid JSON
       }
     }
     setLoaded(true);
+
     const now = new Date();
     setViewDate(new Date(now.getFullYear(), now.getMonth(), 1));
 
@@ -90,12 +118,7 @@ export default function Home() {
     }
 
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker
-        .register("/sw.js")
-        .then(() => setSwStatus("Ready"))
-        .catch(() => setSwStatus("Error"));
-    } else {
-      setSwStatus("Unsupported");
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
   }, []);
 
@@ -112,52 +135,45 @@ export default function Home() {
     setPrefs((prev) => ({ ...prev, [key]: value }));
   };
 
-  // Save current period start/end into history
-  const saveCurrentToHistory = () => {
-    if (!prefs.lastPeriodDate) return;
-    setPrefs((prev) => {
-      const existingIndex = prev.history.findIndex(
-        (entry) => entry.start === prev.lastPeriodDate,
-      );
-      const nextHistory = [...prev.history];
-      if (existingIndex >= 0) {
-        nextHistory[existingIndex] = {
-          start: prev.lastPeriodDate,
-          end: prev.lastPeriodEnd || undefined,
-        };
-      } else {
-        nextHistory.push({
-          start: prev.lastPeriodDate,
-          end: prev.lastPeriodEnd || undefined,
-        });
-      }
-      nextHistory.sort((a, b) => (a.start < b.start ? 1 : -1));
-      return { ...prev, history: nextHistory };
-    });
-  };
-
-  const removeHistoryEntry = (start: string) => {
+  // Auto-save to history whenever start or end date changes
+  const handleStartDateChange = (newStart: string) => {
     setPrefs((prev) => ({
       ...prev,
-      history: prev.history.filter((entry) => entry.start !== start),
+      lastPeriodDate: newStart,
+      history: upsertHistory(prev.history, newStart, prev.lastPeriodEnd),
     }));
   };
 
-  // Build set of all logged period days + current period days for calendar highlighting
+  const handleEndDateChange = (newEnd: string) => {
+    setPrefs((prev) => {
+      if (!newEnd || !prev.lastPeriodDate) {
+        return { ...prev, lastPeriodEnd: newEnd };
+      }
+      const startMs = new Date(prev.lastPeriodDate).getTime();
+      const endMs = new Date(newEnd).getTime();
+      const diff = Math.floor((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1;
+
+      if (diff < 2 || diff > 10) {
+        return { ...prev, lastPeriodEnd: newEnd };
+      }
+
+      return {
+        ...prev,
+        lastPeriodEnd: newEnd,
+        periodLength: diff,
+        history: upsertHistory(prev.history, prev.lastPeriodDate, newEnd),
+      };
+    });
+  };
+
+  // Build set of all logged period days + active period days for calendar highlighting
   const periodDaysSet = useMemo(() => {
     const set = new Set<string>();
-    const allLogs: CycleLog[] = [...prefs.history];
-
-    // Also include the active lastPeriodDate even if not yet clicked "Save to History"
-    if (
-      prefs.lastPeriodDate &&
-      !allLogs.some((entry) => entry.start === prefs.lastPeriodDate)
-    ) {
-      allLogs.push({
-        start: prefs.lastPeriodDate,
-        end: prefs.lastPeriodEnd || undefined,
-      });
-    }
+    const allLogs = upsertHistory(
+      prefs.history,
+      prefs.lastPeriodDate,
+      prefs.lastPeriodEnd,
+    );
 
     for (const log of allLogs) {
       if (!log.start) continue;
@@ -179,40 +195,53 @@ export default function Home() {
     prefs.periodLength,
   ]);
 
-  const sendTestNotification = async () => {
-    if (!("Notification" in window) || !("serviceWorker" in navigator)) {
-      alert("Notifications are not supported in this browser.");
-      return;
-    }
+  // Expected date ranges for current cycle's 4 phases + next period
+  const phaseTimeline = useMemo(() => {
+    const start = prefs.lastPeriodDate;
+    const cycleLen = Math.max(prefs.cycleLength || 28, 20);
+    const periodLen = Math.max(prefs.periodLength || 5, 2);
 
-    let permission = Notification.permission;
-    if (permission === "default") {
-      permission = await Notification.requestPermission();
-      setNotifPermission(permission);
-    }
+    const menstrualStart = start;
+    const menstrualEnd = addDays(start, periodLen - 1);
 
-    if (permission !== "granted") {
-      alert(
-        "Notifications are blocked. Enable them in your browser site settings.",
-      );
-      return;
-    }
+    const ovulationDayIndex = Math.max(periodLen + 1, cycleLen - 14);
+    const ovulationStart = addDays(start, ovulationDayIndex - 1);
+    const ovulationEnd = addDays(start, ovulationDayIndex + 1);
 
-    try {
-      const registration = await navigator.serviceWorker.ready;
-      await registration.showNotification("Cycle Companion", {
-        body: "Test notification worked! Your daily phase check-in is ready.",
-        icon: "/icon-192x192.png",
-        badge: "/icon-192x192.png",
-      });
-    } catch {
-      // Fallback for desktop browsers if SW isn't active yet
-      new Notification("Cycle Companion", {
-        body: "Test notification worked!",
-        icon: "/icon-192x192.png",
-      });
-    }
-  };
+    const follicularStart = addDays(menstrualEnd, 1);
+    const follicularEnd = addDays(ovulationStart, -1);
+
+    const lutealStart = addDays(ovulationEnd, 1);
+    const lutealEnd = addDays(start, cycleLen - 1);
+
+    const nextPeriodDate = addDays(start, cycleLen);
+
+    return {
+      nextPeriodDate,
+      phases: [
+        {
+          key: "menstrual" as const,
+          label: "Menstrual",
+          range: `${formatShort(menstrualStart)} – ${formatShort(menstrualEnd)}`,
+        },
+        {
+          key: "follicular" as const,
+          label: "Follicular",
+          range: `${formatShort(follicularStart)} – ${formatShort(follicularEnd)}`,
+        },
+        {
+          key: "ovulation" as const,
+          label: "Ovulation",
+          range: `${formatShort(ovulationStart)} – ${formatShort(ovulationEnd)}`,
+        },
+        {
+          key: "luteal" as const,
+          label: "Luteal",
+          range: `${formatShort(lutealStart)} – ${formatShort(lutealEnd)}`,
+        },
+      ],
+    };
+  }, [prefs.lastPeriodDate, prefs.cycleLength, prefs.periodLength]);
 
   const toggleNotifications = async () => {
     if (prefs.notificationsEnabled) {
@@ -232,7 +261,20 @@ export default function Home() {
     }
 
     updatePref("notificationsEnabled", true);
-    await sendTestNotification();
+
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      await registration.showNotification("Cycle Companion", {
+        body: "Notifications enabled.",
+        icon: "/icon-192x192.png",
+        badge: "/icon-192x192.png",
+      });
+    } catch {
+      new Notification("Cycle Companion", {
+        body: "Notifications enabled.",
+        icon: "/icon-192x192.png",
+      });
+    }
   };
 
   if (!loaded || !viewDate) {
@@ -251,7 +293,6 @@ export default function Home() {
   const phaseInfo = PHASE_DATA[status.phase];
   const dailyQuote = getDailyQuote(status.phase, status.cycleDay);
 
-  // Calendar grid math
   const year = viewDate.getFullYear();
   const month = viewDate.getMonth();
   const firstDayWeekday = new Date(year, month, 1).getDay();
@@ -307,7 +348,7 @@ export default function Home() {
           )}
         </section>
 
-        {/* Cycle Setup */}
+        {/* Cycle Setup (auto-saves to history) */}
         <section className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4">
           <h2 className="text-sm font-medium text-zinc-200">Cycle Details</h2>
           <div className="space-y-3 text-sm">
@@ -316,7 +357,7 @@ export default function Home() {
               <input
                 type="date"
                 value={prefs.lastPeriodDate}
-                onChange={(e) => updatePref("lastPeriodDate", e.target.value)}
+                onChange={(e) => handleStartDateChange(e.target.value)}
                 className="bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-zinc-100 text-xs"
               />
             </label>
@@ -325,19 +366,7 @@ export default function Home() {
               <input
                 type="date"
                 value={prefs.lastPeriodEnd ?? ""}
-                onChange={(e) => {
-                  const end = e.target.value;
-                  updatePref("lastPeriodEnd", end);
-                  if (end && prefs.lastPeriodDate) {
-                    const startMs = new Date(prefs.lastPeriodDate).getTime();
-                    const endMs = new Date(end).getTime();
-                    const diff =
-                      Math.floor((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1;
-                    if (diff >= 2 && diff <= 10) {
-                      updatePref("periodLength", diff);
-                    }
-                  }
-                }}
+                onChange={(e) => handleEndDateChange(e.target.value)}
                 className="bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-zinc-100 text-xs"
               />
             </label>
@@ -368,16 +397,9 @@ export default function Home() {
               />
             </label>
           </div>
-          <button
-            type="button"
-            onClick={saveCurrentToHistory}
-            className="w-full py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 text-xs font-medium transition cursor-pointer"
-          >
-            Save Cycle to History
-          </button>
         </section>
 
-        {/* Calendar & Previous Months */}
+        {/* Calendar & Phase Dates */}
         <section className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-medium text-zinc-200">
@@ -424,6 +446,7 @@ export default function Home() {
               ).padStart(2, "0")}`;
               const isPeriod = periodDaysSet.has(key);
               const isToday = key === todayKey;
+              const isNextPeriod = key === phaseTimeline.nextPeriodDate;
 
               return (
                 <div
@@ -431,7 +454,9 @@ export default function Home() {
                   className={`py-1.5 rounded-lg ${
                     isPeriod
                       ? "bg-rose-500/25 text-rose-200 border border-rose-500/40 font-medium"
-                      : "text-zinc-300"
+                      : isNextPeriod
+                        ? "bg-rose-500/10 text-rose-300 border border-dashed border-rose-500/50"
+                        : "text-zinc-300"
                   } ${isToday ? "ring-1 ring-teal-400" : ""}`}
                 >
                   {day}
@@ -440,40 +465,51 @@ export default function Home() {
             })}
           </div>
 
-          {prefs.history.length > 0 && (
-            <div className="pt-2 border-t border-zinc-800 space-y-2">
-              <p className="text-xs text-zinc-400">Saved History</p>
-              <div className="space-y-1.5">
-                {prefs.history.map((entry) => (
-                  <div
-                    key={entry.start}
-                    className="flex items-center justify-between text-xs bg-zinc-800/60 border border-zinc-800 rounded-lg px-3 py-2"
-                  >
-                    <span className="text-zinc-200">
-                      {formatReadable(entry.start)}
-                      {entry.end ? ` to ${formatReadable(entry.end)}` : ""}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeHistoryEntry(entry.start)}
-                      className="text-zinc-500 hover:text-rose-400 text-[11px] cursor-pointer"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
-              </div>
+          {/* Expected Next Period + 4-Phase Date Ranges */}
+          <div className="pt-3 border-t border-zinc-800 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+              <span className="text-rose-200 font-medium">
+                Next expected period
+              </span>
+              <span className="text-rose-100">
+                {formatReadable(phaseTimeline.nextPeriodDate)}
+              </span>
             </div>
-          )}
+
+            <p className="text-zinc-400 pt-1">Current cycle expected phases</p>
+            <div className="space-y-1.5">
+              {phaseTimeline.phases.map((p) => {
+                const isCurrent = status.phase === p.key;
+                return (
+                  <div
+                    key={p.key}
+                    className={`flex items-center justify-between rounded-lg px-3 py-1.5 border ${
+                      isCurrent
+                        ? "bg-zinc-800/90 border-teal-500/40 text-zinc-100"
+                        : "bg-zinc-800/40 border-zinc-800 text-zinc-400"
+                    }`}
+                  >
+                    <span>
+                      {p.label}
+                      {isCurrent ? " (now)" : ""}
+                    </span>
+                    <span
+                      className={isCurrent ? "text-teal-300" : "text-zinc-300"}
+                    >
+                      {p.range}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </section>
 
         {/* Notification Toggles */}
         <section className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium text-zinc-200">
-              Reminders & Toggles
-            </h2>
-          </div>
+          <h2 className="text-sm font-medium text-zinc-200">
+            Reminders & Toggles
+          </h2>
 
           <div className="space-y-3 text-sm">
             <ToggleRow
@@ -507,21 +543,19 @@ export default function Home() {
             />
           </div>
 
-          <div className="flex gap-2 mt-2">
-            <button
-              type="button"
-              onClick={toggleNotifications}
-              className={`flex-1 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
-                notifPermission === "granted" && prefs.notificationsEnabled
-                  ? "bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200"
-                  : "bg-teal-600 hover:bg-teal-500 text-white"
-              }`}
-            >
-              {notifPermission === "granted" && prefs.notificationsEnabled
-                ? "Disable Notifications"
-                : "Enable Notifications"}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={toggleNotifications}
+            className={`w-full mt-2 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
+              notifPermission === "granted" && prefs.notificationsEnabled
+                ? "bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200"
+                : "bg-teal-600 hover:bg-teal-500 text-white"
+            }`}
+          >
+            {notifPermission === "granted" && prefs.notificationsEnabled
+              ? "Disable Notifications"
+              : "Enable Notifications"}
+          </button>
         </section>
       </div>
     </main>
