@@ -1,5 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect width="512" height="512" rx="112" fill="#09090b" />
-  <circle cx="256" cy="256" r="140" fill="none" stroke="#14b8a6" stroke-width="24" opacity="0.35" />
-  <path d="M292 150a110 110 0 1 0 92 168 88 88 0 1 1-92-168z" fill="#14b8a6" />
+  <circle cx="256" cy="256" r="144" fill="none" stroke="#14b8a6" stroke-width="22" opacity="0.3" />
+  <mask id="moon-mask">
+    <rect width="512" height="512" fill="white" />
+    <circle cx="294" cy="236" r="88" fill="black" />
+  </mask>
+  <circle cx="256" cy="256" r="96" fill="#14b8a6" mask="url(#moon-mask)" />
 </svg>
